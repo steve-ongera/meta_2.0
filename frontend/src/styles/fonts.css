@@ -1,0 +1,120 @@
+/* src/styles/fonts.css
+   Claude-style typography: clean sans for UI, serif for headings and big numbers.
+   Loaded last so it wins over the font tokens in main.css. */
+
+:root {
+  --font: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Ubuntu, sans-serif;
+  --font-serif: 'Source Serif 4 Variable', 'Source Serif 4', 'Tiempos Headline', Georgia, 'Times New Roman', serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+}
+
+html {
+  font-family: var(--font);
+}
+
+body {
+  font-family: var(--font);
+  font-weight: 400;
+  font-feature-settings: 'calt' 1, 'kern' 1;
+  letter-spacing: -0.003em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Form controls and buttons must use the same face (browsers default to system fonts) */
+button,
+input,
+select,
+textarea {
+  font-family: var(--font);
+}
+
+/* Serif: page and section headings, brand, big figures */
+h1,
+h2,
+.page-title,
+.side-brand-name,
+.login-name,
+.login-art h2,
+.greet-title,
+.tile b,
+.stat b,
+.meter-pct,
+.ring-label,
+.signal-word {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+}
+
+h1,
+h2 {
+  font-weight: 400;
+  letter-spacing: -0.015em;
+}
+
+.page-title {
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.side-brand-name {
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.tile b,
+.stat b,
+.meter-pct,
+.ring-label {
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* Sans: card and modal titles stay in the UI face, like Claude's panels */
+.card-head h2,
+.card-head h3,
+.card-title,
+.modal-head h2,
+.login-card h1 {
+  font-family: var(--font);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* Weights used by the UI */
+.btn,
+.tab,
+.tf-pill,
+.step,
+.badge,
+.chip,
+.side-link.active,
+.nav-share,
+.pop-item {
+  font-weight: 500;
+}
+
+.side-link,
+.nav-title,
+.profile-text {
+  font-weight: 400;
+}
+
+/* Numbers align in tables and stats */
+.table,
+.tile,
+.stat,
+.kv,
+.levels,
+.meter,
+.pnl {
+  font-variant-numeric: tabular-nums;
+}
+
+code,
+kbd,
+samp,
+pre,
+.mono {
+  font-family: var(--font-mono);
+}

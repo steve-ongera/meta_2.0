@@ -14,8 +14,8 @@ function Shell({ user, onLogout, children }) {
   const { pathname } = useLocation()
   return (
     <div className="shell">
-      <Navbar user={user} onLogout={onLogout} onMenu={() => setOpen((o) => !o)} />
-      <Sidebar open={open} onNavigate={() => setOpen(false)} current={pathname} />
+      <Navbar user={user} onMenu={() => setOpen((o) => !o)} />
+      <Sidebar open={open} onNavigate={() => setOpen(false)} onLogout={onLogout} current={pathname} />
       <main className="main">{children}</main>
     </div>
   )

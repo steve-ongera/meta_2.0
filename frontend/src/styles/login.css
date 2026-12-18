@@ -1,0 +1,174 @@
+/* src/styles/login.css
+   Claude-style sign-in: wordmark top-left, centred serif headline + intro, white form card.
+   Imported by Login.jsx. Selectors are scoped under .login-page so they
+   override the old login rules in main.css. */
+
+.login-page {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.login-page .login-top {
+  padding: 18px 28px;
+}
+
+.login-page .login-wordmark {
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -.02em;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.login-page .login-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 20px 48px;
+  text-align: center;
+  overflow: visible;
+}
+
+.login-page .login-mark {
+  display: block;
+  height: 40px;
+  width: auto;
+  object-fit: contain;
+  margin-bottom: 22px;
+}
+
+.login-page .login-headline {
+  max-width: 640px;
+  font-family: var(--font-serif);
+  font-size: clamp(30px, 4.4vw, 44px);
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+  color: var(--ink);
+}
+
+.login-page .login-sub {
+  max-width: 460px;
+  margin: 14px auto 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--muted);
+  text-wrap: balance;
+}
+
+.login-page .login-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.login-page .login-chips span {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--card);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink-3);
+  letter-spacing: 0;
+}
+
+/* Form card */
+.login-page .login-card {
+  position: static;
+  width: min(380px, 100%);
+  margin-top: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.login-page .login-card label {
+  gap: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.login-page .login-card input {
+  height: 40px;
+  padding: 0 12px;
+  font-size: var(--fs-md);
+  border-radius: var(--radius);
+}
+
+.login-page .login-card .input-group input { padding-left: 34px; }
+.login-page .login-card .input-group.has-action input { padding-right: 38px; }
+
+.login-page .login-card .btn.big {
+  width: 100%;
+  height: 40px;
+  margin: 0;
+  padding: 0 16px;
+  font-size: var(--fs-md);
+  font-weight: 500;
+}
+
+/* Dark primary button, like Claude's "Continue" */
+.login-page .login-card .btn.primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+.login-page .login-card .btn.primary:hover:not(:disabled) {
+  background: var(--ink-2);
+  border-color: var(--ink-2);
+}
+
+.login-page .login-card .error { margin: 0; }
+
+.login-page .login-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted-2);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: .06em;
+}
+.login-page .login-or::before,
+.login-page .login-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.login-page .login-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 18px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.login-page .login-foot .bi { color: var(--blue); font-size: 12px; }
+
+@media (max-width: 480px) {
+  .login-page .login-top { padding: 14px 18px; }
+  .login-page .login-main { justify-content: flex-start; padding-top: 24px; }
+  .login-page .login-card { padding: 16px; }
+}
