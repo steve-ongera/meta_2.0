@@ -191,3 +191,9 @@ blockquote cite { display: block; color: var(--muted); font-size: 12px; margin-t
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .draw { stroke-dashoffset: 0; } .reveal { transform: none; }
 }
+
+
+.dropzone { display:flex; flex-direction:column; align-items:center; gap:4px; padding:28px 16px;
+  border:2px dashed #c9d1d9; border-radius:12px; cursor:pointer; text-align:center; }
+.dropzone.over { border-color:#0E7C66; background:rgba(14,124,102,.06); }
+.dropzone span { font-size:.85rem; opacity:.7; }

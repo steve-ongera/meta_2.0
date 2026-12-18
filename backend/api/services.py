@@ -6,7 +6,9 @@ Pipeline (no external API, no internet, OpenCV + NumPy; OCR and SVG rendering ar
               -> swings, BOS, FVG, liquidity (sweeps / equal highs-lows)
               -> multi-timeframe bias (H4 > H1 > M15 > M5)
               -> M5 entry model: liquidity sweep -> BOS -> FVG retrace
+                 (falls back to the FVG that started the move when no new FVG formed after the sweep)
               -> entry / stop loss / take profit + drawable overlay geometry
+              -> real prices from the M5 price axis (OCR) or from the highs/lows you type
 
 Knowledge sources: PDFs, plus any image or SVG. Text inside images is read with OCR (rapidocr / pytesseract),
 text inside SVGs is read straight from the file. Training charts label themselves by holding back the last
@@ -129,6 +131,36 @@ def ocr_text(img):
         return eng[1].image_to_string(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
     except Exception:
         return ""
+
+
+def calibrate_price_axis(img):
+    """Read the price labels on the right-hand axis and fit price = a * u + b (u = image_height - pixel_y).
+    Returns (a, b), or None when the axis cannot be read reliably (needs rapidocr)."""
+    eng = _ocr_engine()
+    if not eng or eng[0] != "rapid":
+        return None
+    H, W = img.shape[:2]
+    try:
+        res, _ = eng[1](img[:, int(W * 0.86):])
+    except Exception:
+        return None
+    pts = []
+    for item in (res or []):
+        box, text = item[0], item[1]
+        t = str(text).replace(",", "").replace(" ", "")
+        if re.fullmatch(r"\d+(\.\d+)?", t):
+            pts.append((H - sum(p[1] for p in box) / 4.0, float(t)))
+    while len(pts) >= 4:
+        u = np.array([p[0] for p in pts])
+        v = np.array([p[1] for p in pts])
+        if v.max() - v.min() <= 0:
+            return None
+        a, b = np.polyfit(u, v, 1)
+        err = np.abs(a * u + b - v)
+        if err.max() <= 0.01 * (v.max() - v.min()):
+            return (float(a), float(b)) if a > 0 else None
+        pts.pop(int(np.argmax(err)))            # drop the worst label (badge, crosshair, misread) and refit
+    return None
 
 
 _TF_PATTERNS = {
@@ -344,23 +376,36 @@ def tf_bias(s, cl):
 
 # --------------------------------------------------------------------------- entry model
 def bull_setup(s, hi, lo, cl):
-    """Sweep sell-side liquidity -> bullish BOS -> bullish FVG -> entry at FVG midpoint."""
+    """Sweep sell-side liquidity -> bullish BOS -> bullish FVG -> entry at FVG midpoint.
+
+    If no FVG formed after the sweep (the usual case when the displacement came first and the sweep
+    happened later in a pullback), fall back to the nearest unfilled FVG that started the move and wait
+    for price to retrace into it."""
     n, atr = s["n"], s["atr"]
+    last = float(cl[-1])
     sweeps = [l for l in s["liq"] if l["side"] == "sell" and l["status"] == "swept" and l["sweep"] >= n - LOOKBACK]
     sweep = max(sweeps, key=lambda l: l["sweep"]) if sweeps else None
     bos_c = [b for b in s["bos"] if b["dir"] == "bull" and b["j"] >= n - LOOKBACK
              and (sweep is None or b["j"] >= sweep["sweep"])]
     bos = max(bos_c, key=lambda b: b["j"]) if bos_c else None
-    out = {"sweep": sweep, "bos": bos, "fvg": None}
+    out = {"sweep": sweep, "bos": bos, "fvg": None, "fallback": False}
     if not bos:
         return out
     origin = sweep["sweep"] if sweep else bos["i"]
     fv = [f for f in s["fvg"] if f["dir"] == "bull" and f["state"] != "filled" and origin <= f["i"] <= bos["j"] + 3]
+    fallback = False
+    if not fv:
+        fv = [f for f in s["fvg"] if f["dir"] == "bull" and f["state"] != "filled"
+              and f["i"] < bos["j"] and f["bot"] <= last]
+        fallback = True
     if not fv:
         return out
-    fvg = max(fv, key=lambda f: f["i"])
+    if fallback:
+        fvg = min(fv, key=lambda f: abs(last - (f["top"] + f["bot"]) / 2))   # nearest zone to price
+    else:
+        fvg = max(fv, key=lambda f: f["i"])
     entry = (fvg["top"] + fvg["bot"]) / 2
-    if sweep:
+    if sweep and not fallback:
         stop = float(lo[sweep["sweep"]:fvg["i"] + 1].min()) - 0.1 * atr
     else:
         stop = float(lo[max(0, fvg["i"] - 2):fvg["i"] + 1].min()) - 0.1 * atr
@@ -370,11 +415,15 @@ def bull_setup(s, hi, lo, cl):
     targets = sorted([l for l in s["liq"] if l["side"] == "buy" and l["status"] == "open" and l["level"] > entry],
                      key=lambda l: l["level"])
     tp_liq = next((l for l in targets if (l["level"] - entry) / risk >= 2), None)
+    tp_2r = entry + 2 * risk
+    ref = fvg["i"] if fallback else origin
+    extreme = float(hi[ref:].max())
     if tp_liq:
         tp, src = tp_liq["level"], "liquidity"
+    elif tp_2r <= last and extreme > tp_2r:
+        tp, src = extreme, "extreme"        # 2R is already behind price, aim for the prior swing extreme
     else:
-        tp, src = entry + 2 * risk, "2R"
-    last = float(cl[-1])
+        tp, src = tp_2r, "2R"
     if last <= stop:
         state = "invalid"
     elif fvg["bot"] <= last <= fvg["top"]:
@@ -384,7 +433,7 @@ def bull_setup(s, hi, lo, cl):
     else:
         state = "through"
     out.update(fvg=fvg, entry=entry, stop=stop, tp=tp, tp_src=src, tp_liq=tp_liq,
-               rr=(tp - entry) / risk, state=state)
+               rr=(tp - entry) / risk, state=state, fallback=fallback)
     return out
 
 
@@ -412,6 +461,8 @@ def build_overlay(cd, s, setup=None, direction=None):
     used_tp = setup["tp_liq"]["i"] if setup and setup.get("tp_liq") else None
 
     fvgs = [f for f in s["fvg"] if f["state"] != "filled" or f["i"] == used_fvg][-6:]
+    if used_fvg is not None and not any(f["i"] == used_fvg for f in fvgs):
+        fvgs.append(next(f for f in s["fvg"] if f["i"] == used_fvg))     # always draw the FVG the entry uses
     fvgs_out = []
     for f in fvgs:
         e = min(f["end"], n - 1)
@@ -607,10 +658,12 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
     t0 = time.perf_counter()
     ctx = context or gather_context()
     warnings, reasoning = [], []
-    data, structs, overlays = {}, {}, {}
+    data, structs, overlays, imgs = {}, {}, {}, {}
 
     for tf in TIMEFRAMES:
-        cd = extract_candles(load_image(files[tf]))
+        img = load_image(files[tf])
+        imgs[tf] = img
+        cd = extract_candles(img)
         data[tf] = cd
         if len(cd["x"]) < MIN_CANDLES:
             warnings.append(f"{tf}: only {len(cd['x'])} candles could be read. Use green/red candles with gaps "
@@ -657,8 +710,12 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
         else:
             reasoning.append(f"No {word} BOS on M5 yet.")
         if setup.get("fvg"):
-            reasoning.append(f"A {word} fair value gap ({setup['fvg']['state']}) was left by the move; "
-                             f"entry sits at its midpoint.")
+            if setup.get("fallback"):
+                reasoning.append(f"No new FVG formed after the sweep, so the {word} FVG that started the move "
+                                 f"({setup['fvg']['state']}) is used. Price has to retrace into it; entry sits at its midpoint.")
+            else:
+                reasoning.append(f"A {word} fair value gap ({setup['fvg']['state']}) was left by the move; "
+                                 f"entry sits at its midpoint.")
         elif setup.get("bos"):
             reasoning.append("No unfilled FVG remains from the displacement, so there is nothing to enter on.")
 
@@ -666,7 +723,7 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
             score += agree * 30
             score += 20 if setup["sweep"] else 0
             score += 20
-            score += 20 if setup["fvg"]["state"] == "open" else 14
+            score += (20 if setup["fvg"]["state"] == "open" else 14) - (4 if setup.get("fallback") else 0)
             score += 10 if setup["rr"] >= 2 else 6 if setup["rr"] >= 1.5 else 0
             if setup["state"] == "invalid":
                 reasoning.append("Price already closed beyond the stop level; this setup is invalid.")
@@ -703,7 +760,7 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
 
     # ---- trade block + price mapping (M5 only)
     out = {"entry": None, "stop_loss": None, "take_profit": None, "rr": None}
-    levels_pct = None
+    levels_pct, trade_notes = None, []
     if signal != "WAIT" and setup and setup.get("entry") is not None:
         cd5 = data["M5"]
         H, W = cd5["H"], cd5["W"]
@@ -711,25 +768,58 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
         span = (u_max - u_min) or 1.0
         pct = lambda u: round((u - u_min) / span * 100, 1)
         levels_pct = {"entry": pct(setup["entry"]), "stop_loss": pct(setup["stop"]), "take_profit": pct(setup["tp"])}
+
+        # price mapping: typed highs/lows first, otherwise read the price axis with OCR
+        px = None
         if m5_high is not None and m5_low is not None and m5_high > m5_low:
             px = lambda u: m5_low + (u - u_min) / span * (m5_high - m5_low)
-            out["entry"], out["stop_loss"], out["take_profit"] = _fmt(px(setup["entry"])), _fmt(px(setup["stop"])), _fmt(px(setup["tp"]))
         else:
-            warnings.append("Enter the highest and lowest price visible on the M5 chart to get exact price levels. "
-                            "Until then levels are shown as positions on the chart.")
+            cal = calibrate_price_axis(imgs["M5"])
+            if cal:
+                a, b = cal
+                px = lambda u: a * u + b
+                reasoning.append("Price levels were read from the price axis of your M5 chart.")
+        prices = None
+        if px:
+            prices = {"entry": _fmt(px(setup["entry"])), "stop": _fmt(px(setup["stop"])), "tp": _fmt(px(setup["tp"]))}
+            out["entry"], out["stop_loss"], out["take_profit"] = prices["entry"], prices["stop"], prices["tp"]
+        else:
+            warnings.append("Could not read prices from the chart. Enter the highest and lowest price visible on the "
+                            "M5 chart to get exact levels. Until then levels are shown as positions on the chart.")
         out["rr"] = round(float(setup["rr"]), 2)
+
+        # plain-language reasons that are also drawn on the chart
+        word = "Bullish" if direction == "bull" else "Bearish"
+        agreeing = [tf for tf in per_tf if per_tf[tf]["dir"] == direction]
+        trade_notes.append(f"{word} on {', '.join(agreeing)}")
+        if setup.get("sweep"):
+            trade_notes.append(("Sell" if direction == "bull" else "Buy") + "-side liquidity swept")
+        if setup.get("bos"):
+            trade_notes.append(f"{word} break of structure")
+        trade_notes.append(f"Entry at the {word.lower()} FVG midpoint" +
+                           (" (retrace)" if setup["state"] in ("retrace", "through") else ""))
+        trade_notes.append("Stop beyond the zone origin")
+        trade_notes.append({"liquidity": "Target: next liquidity pool",
+                            "extreme": "Target: prior " + ("high" if direction == "bull" else "low"),
+                            "2R": "Target: fixed 2R"}[setup["tp_src"]])
+
         x = cd5["x"]
         fi = setup["fvg"]["i"]
         overlays["M5"]["trade"] = {
             "direction": "buy" if direction == "bull" else "sell",
+            "label": ("BUY" if direction == "bull" else "SELL") + (" NOW" if setup["state"] == "in_zone" else " LIMIT"),
             "x1": round(float(x[fi]), 1), "x2": round(float(min(x[-1] + cd5["pitch"] * 14, W * 0.97)), 1),
             "entry_y": round(float(H - setup["entry"]), 1),
             "stop_y": round(float(H - setup["stop"]), 1),
             "tp_y": round(float(H - setup["tp"]), 1),
             "tp_source": setup["tp_src"], "last_x": round(float(x[-1]), 1),
+            "prices": prices, "notes": trade_notes,
         }
         if setup["tp_src"] == "2R":
             reasoning.append("No untouched liquidity pool offers 2R, so take profit is set at a fixed 2R.")
+        elif setup["tp_src"] == "extreme":
+            reasoning.append("2R would already be behind price, so take profit sits at the prior swing "
+                             + ("high." if direction == "bull" else "low."))
         else:
             reasoning.append("Take profit sits at the next untouched liquidity pool.")
 
@@ -742,7 +832,7 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
         "knowledge": ctx["knowledge"],
         "direction": direction, "alignment": round(agree * 100),
         "per_timeframe": per_tf,
-        **out, "levels_pct": levels_pct,
+        **out, "levels_pct": levels_pct, "trade_notes": trade_notes,
         "reasoning": reasoning, "warnings": warnings, "notes": ctx["notes"],
         "timeframes": overlays, "steps": ["Liquidity", "Break of structure", "Fair value gap", "Entry, stop and target"],
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),

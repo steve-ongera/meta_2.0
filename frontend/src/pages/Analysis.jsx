@@ -96,11 +96,11 @@ export default function Analysis() {
 
           <div className="form-row">
             <label>Symbol<input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="GBPUSD" /></label>
-            <label>Highest price on M5 chart<input type="number" step="any" value={m5High} onChange={(e) => setM5High(e.target.value)} placeholder="1.27850" /></label>
-            <label>Lowest price on M5 chart<input type="number" step="any" value={m5Low} onChange={(e) => setM5Low(e.target.value)} placeholder="1.26900" /></label>
+            <label>Highest price on M5 chart (optional)<input type="number" step="any" value={m5High} onChange={(e) => setM5High(e.target.value)} placeholder="1.27850" /></label>
+            <label>Lowest price on M5 chart (optional)<input type="number" step="any" value={m5Low} onChange={(e) => setM5Low(e.target.value)} placeholder="1.26900" /></label>
           </div>
-          <p className="fine">The two M5 prices let the system turn chart positions into exact entry, stop and target prices.
-            Read them off the highest high and lowest low you can see. Leave them empty to get levels drawn on the chart only.</p>
+          <p className="fine">Leave the two prices empty and the system reads the price axis on your M5 chart to give exact
+            entry, stop and target prices. If it cannot read the axis, it will say so and you can type the two prices.</p>
 
           {error && <p className="error">{error}</p>}
           <div className="actions">
@@ -152,6 +152,7 @@ export default function Analysis() {
             ))}
             <button className="btn ghost small" onClick={replay}>Replay</button>
           </div>
+          {isSignal && tab !== 'M5' && <p className="fine">The entry, stop and target are drawn on the M5 tab.</p>}
         </section>
 
         <aside className="side-col">
@@ -179,6 +180,14 @@ export default function Analysis() {
               {r.knowledge != null && <> using a knowledge level of {r.knowledge}%</>}
             </p>
           </section>
+
+          {isSignal && r.trade_notes?.length > 0 && (
+            <section className="card">
+              <h3>Why this entry</h3>
+              <ul className="reasons">{r.trade_notes.map((t, i) => <li key={i}>{t}</li>)}</ul>
+              <p className="fine">Marked on the M5 chart: the numbered 1 is the entry point.</p>
+            </section>
+          )}
 
           <section className="card">
             <h3>Why</h3>
