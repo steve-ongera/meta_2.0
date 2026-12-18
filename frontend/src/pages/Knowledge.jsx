@@ -4,6 +4,7 @@ import {
   listScreenshots, uploadDocuments, uploadImages,
 } from '../services/api'
 import KnowledgeMeter from '../components/KnowledgeMeter.jsx'
+import Lightbox from '../components/Lightbox.jsx'
 
 const TFS = ['H4', 'H1', 'M15', 'M5']
 const NEXT = { bull: 'Went up', bear: 'Went down', range: 'Ranged' }
@@ -21,6 +22,7 @@ export default function Knowledge() {
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState(false)
   const [msg, setMsg] = useState({ ok: '', err: '' })
+  const [viewer, setViewer] = useState(null)
 
   const refresh = useCallback(() => {
     getKnowledgeStatus().then(setStatus).catch(() => {})
@@ -153,7 +155,9 @@ export default function Knowledge() {
           <div className="shot-grid">
             {shots.map((s) => (
               <figure key={s.id} className="shot">
-                <img src={s.url} alt={`${s.timeframe} training chart`} loading="lazy" />
+                <button type="button" className="shot-open" onClick={() => setViewer({ src: s.url, title: `${s.timeframe} training chart` })} aria-label={`View ${s.timeframe} training chart`}>
+                  <img src={s.url} alt={`${s.timeframe} training chart`} loading="lazy" />
+                </button>
                 <figcaption>
                   <span>{s.candles_detected} candles, read as {s.detected_bias || 'n/a'}</span>
                   <span>
@@ -161,13 +165,20 @@ export default function Knowledge() {
                       ? `Price then: ${NEXT[s.label]} (${NEXT_FROM[s.label_source] || 'system'})`
                       : 'No outcome visible in this chart'}
                   </span>
-                  <button className="link-btn danger" onClick={() => deleteScreenshot(s.id).then(refresh)}>Remove</button>
+                  <span className="shot-actions">
+                    <button type="button" className="link-btn" onClick={() => setViewer({ src: s.url, title: `${s.timeframe} training chart` })}>
+                      <i className="bi bi-eye" /> View
+                    </button>
+                    <button className="link-btn danger" onClick={() => deleteScreenshot(s.id).then(refresh)}>Remove</button>
+                  </span>
                 </figcaption>
               </figure>
             ))}
           </div>
         )}
       </section>
+
+      {viewer && <Lightbox src={viewer.src} title={viewer.title} onClose={() => setViewer(null)} />}
     </div>
   )
 }
