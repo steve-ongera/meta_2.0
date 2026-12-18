@@ -63,18 +63,18 @@ export const uploadDocuments = (files) => {
 }
 export const deleteDocument = (id) => request(`/knowledge/documents/${id}/`, { method: 'DELETE' })
 
-export const listScreenshots = (timeframe) =>
-  request(`/knowledge/screenshots/${timeframe ? `?timeframe=${timeframe}` : ''}`)
-export const uploadScreenshots = ({ timeframe, files, symbol = '', label = '', note = '' }) => {
+export const uploadImages = ({ files, timeframe = 'auto', symbol = '' }) => {
   const form = new FormData()
   form.append('timeframe', timeframe)
   form.append('symbol', symbol)
-  form.append('label', label)
-  form.append('note', note)
   files.forEach((f) => form.append('images', f))
-  return request('/knowledge/screenshots/', { method: 'POST', form })
+  return request('/knowledge/images/', { method: 'POST', form })
 }
-export const updateScreenshot = (id, patch) => request(`/knowledge/screenshots/${id}/`, { method: 'PATCH', body: patch })
+export const listNotes = () => request('/knowledge/notes/')
+export const deleteNote = (id) => request(`/knowledge/notes/${id}/`, { method: 'DELETE' })
+
+export const listScreenshots = (timeframe) =>
+  request(`/knowledge/screenshots/${timeframe ? `?timeframe=${timeframe}` : ''}`)
 export const deleteScreenshot = (id) => request(`/knowledge/screenshots/${id}/`, { method: 'DELETE' })
 
 // ---- analysis
