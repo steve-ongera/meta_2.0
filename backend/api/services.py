@@ -1,29 +1,41 @@
 """
 meta_2.0 analysis engine.
 
-Pipeline (no external API, no internet, pure OpenCV + NumPy):
-  screenshot -> candle extraction (green/red colour segmentation)
-             -> swings, BOS, FVG, liquidity (sweeps / equal highs-lows)
-             -> multi-timeframe bias (H4 > H1 > M15 > M5)
-             -> M5 entry model: liquidity sweep -> BOS -> FVG retrace
-             -> entry / stop loss / take profit + drawable overlay geometry
+Pipeline (no external API, no internet, OpenCV + NumPy; OCR and SVG rendering are optional extras):
+  image / SVG -> candle extraction (green/red colour segmentation)
+              -> swings, BOS, FVG, liquidity (sweeps / equal highs-lows)
+              -> multi-timeframe bias (H4 > H1 > M15 > M5)
+              -> M5 entry model: liquidity sweep -> BOS -> FVG retrace
+              -> entry / stop loss / take profit + drawable overlay geometry
+
+Knowledge sources: PDFs, plus any image or SVG. Text inside images is read with OCR (rapidocr / pytesseract),
+text inside SVGs is read straight from the file. Training charts label themselves by holding back the last
+25% of candles and checking what price did there.
 
 Internally all prices are "up" coordinates u = image_height - pixel_y, so higher = higher price.
 Bearish setups are solved by mirroring (u -> -u) and reusing the bullish logic.
 """
+import io
 import re
 import time
 
 import cv2
 import numpy as np
 
+try:
+    from defusedxml import ElementTree as _ET
+except ImportError:  # falls back to the standard library parser
+    import xml.etree.ElementTree as _ET
+
 TIMEFRAMES = ["H4", "H1", "M15", "M5"]
 TF_WEIGHT = {"H4": 3.0, "H1": 2.0, "M15": 1.5, "M5": 1.0}
 SWING_K = 3
 MIN_CANDLES = 15
+HINDSIGHT_MIN = 40          # candles needed to hold back the last 25% as a self-check
 SIGNAL_THRESHOLD = 60       # confluence score needed before we say BUY / SELL
 LOOKBACK = 70               # how many recent candles an entry model may use
-TARGETS = {"pdf": 10, "shots_per_tf": 25, "labeled": 40}
+TARGETS = {"notes": 10, "shots_per_tf": 25, "labeled": 40}
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".svg")
 
 CONCEPTS = {
     "Liquidity": ["liquidity", "equal high", "equal low", "sweep", "stop hunt", "buy-side", "sell-side"],
@@ -33,13 +45,129 @@ CONCEPTS = {
 }
 
 
+# --------------------------------------------------------------------------- file formats
+def _read_bytes(f):
+    f.seek(0)
+    data = f.read()
+    f.seek(0)
+    return data
+
+
+def is_supported_image(f):
+    return f.name.lower().endswith(IMAGE_EXTS)
+
+
+def is_svg(f):
+    return f.name.lower().endswith(".svg") or getattr(f, "content_type", "") == "image/svg+xml"
+
+
+def _pil_decode(data):
+    """Fallback for GIF / TIFF / odd WebP files that OpenCV cannot open."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+    except Exception:
+        return None
+
+
+def rasterize_svg(data):
+    try:
+        import cairosvg
+    except ImportError:
+        raise ValueError("SVG charts need the cairosvg package (pip install cairosvg).")
+    png = cairosvg.svg2png(bytestring=data, output_width=1600, background_color="white")
+    return cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+
+
+def svg_text(f):
+    """Every text label inside an SVG (no rendering needed)."""
+    try:
+        root = _ET.fromstring(_read_bytes(f))
+    except Exception:
+        return ""
+    lines = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+        if tag in ("text", "tspan", "title", "desc") and el.text and el.text.strip():
+            lines.append(" ".join(el.text.split()))
+    return "\n".join(dict.fromkeys(lines))
+
+
+# --------------------------------------------------------------------------- OCR (optional)
+_OCR = {"tried": False, "engine": None}
+
+
+def _ocr_engine():
+    if not _OCR["tried"]:
+        _OCR["tried"] = True
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _OCR["engine"] = ("rapid", RapidOCR())
+        except Exception:
+            try:
+                import pytesseract
+                pytesseract.get_tesseract_version()
+                _OCR["engine"] = ("tess", pytesseract)
+            except Exception:
+                pass
+    return _OCR["engine"]
+
+
+def ocr_available():
+    return _ocr_engine() is not None
+
+
+def ocr_text(img):
+    eng = _ocr_engine()
+    if not eng:
+        return ""
+    try:
+        if eng[0] == "rapid":
+            res, _ = eng[1](img)
+            return "\n".join(r[1] for r in (res or []))
+        return eng[1].image_to_string(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    except Exception:
+        return ""
+
+
+_TF_PATTERNS = {
+    "M5": r"\b(m5|5m|5 ?min\w*)\b", "M15": r"\b(m15|15m|15 ?min\w*)\b",
+    "H1": r"\b(h1|1h|60m|1 ?hour)\b", "H4": r"\b(h4|4h|240m|4 ?hours?)\b",
+}
+
+
+def guess_timeframe(name, text=""):
+    """Timeframe from the file name first, then from the text in the image. None if unclear."""
+    for source in (re.sub(r"[_\-.]+", " ", name.lower()), (text or "")[:300].lower()):
+        hits = [tf for tf, pat in _TF_PATTERNS.items() if re.search(pat, source)]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def text_bias(text):
+    """Only used when a chart has no visible outcome: does the analyst text clearly say up or down?"""
+    low = (text or "").lower()
+    b = len(re.findall(r"\b(bullish|uptrend|higher highs?)\b", low))
+    s = len(re.findall(r"\b(bearish|downtrend|lower lows?)\b", low))
+    if b >= 2 and b >= 2 * s:
+        return "bull"
+    if s >= 2 and s >= 2 * b:
+        return "bear"
+    return ""
+
+
 # --------------------------------------------------------------------------- vision
 def load_image(f):
     if hasattr(f, "read"):
-        f.seek(0)
-        data = np.frombuffer(f.read(), np.uint8)
-        img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-        f.seek(0)
+        data = _read_bytes(f)
+        if is_svg(f):
+            img = rasterize_svg(data)
+        else:
+            img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                img = _pil_decode(data)
     else:
         img = cv2.imread(str(f))
     if img is None:
@@ -321,37 +449,39 @@ def build_overlay(cd, s, setup=None, direction=None):
 
 # --------------------------------------------------------------------------- knowledge (DB-backed)
 def knowledge_status():
-    from .models import Analysis, KnowledgeDocument, KnowledgeScreenshot
+    from .models import Analysis, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot
     docs = KnowledgeDocument.objects.count()
+    notes = KnowledgeNote.objects.count()
     per_tf = {tf: KnowledgeScreenshot.objects.filter(timeframe=tf).count() for tf in TIMEFRAMES}
-    labeled = KnowledgeScreenshot.objects.exclude(label="").count()
+    checked = KnowledgeScreenshot.objects.exclude(label="").count()
     reviewed = Analysis.objects.filter(outcome__in=["win", "loss", "breakeven"]).count()
 
-    pdf_part = min(docs / TARGETS["pdf"], 1) * 25
+    notes_part = min((docs + notes) / TARGETS["notes"], 1) * 25
     shot_part = sum(min(n / TARGETS["shots_per_tf"], 1) for n in per_tf.values()) / 4 * 50
-    teach_part = min((labeled + reviewed) / TARGETS["labeled"], 1) * 25
-    pct = round(pdf_part + shot_part + teach_part, 1)
+    teach_part = min((checked + reviewed) / TARGETS["labeled"], 1) * 25
+    pct = round(notes_part + shot_part + teach_part, 1)
 
     tips = []
-    if docs < TARGETS["pdf"]:
-        tips.append(f"Add {TARGETS['pdf'] - docs} more PDF note(s) on FVG, BOS, liquidity or entries.")
+    if docs + notes < TARGETS["notes"]:
+        tips.append(f"Add {TARGETS['notes'] - docs - notes} more note(s): PDFs, SVGs or annotated chart images.")
     for tf, n in per_tf.items():
         if n < TARGETS["shots_per_tf"]:
-            tips.append(f"Add {TARGETS['shots_per_tf'] - n} more {tf} screenshot(s).")
-    if labeled + reviewed < TARGETS["labeled"]:
-        tips.append("Label what price did next on training screenshots, and mark analysis outcomes.")
+            tips.append(f"Add {TARGETS['shots_per_tf'] - n} more {tf} chart(s).")
+    if checked + reviewed < TARGETS["labeled"]:
+        tips.append("Upload charts with 40+ candles so the system can check itself, and mark analysis outcomes.")
     level = ("Empty" if pct < 5 else "Beginner" if pct < 30 else "Learning" if pct < 60
              else "Capable" if pct < 85 else "Well trained")
     return {
         "percent": pct, "level": level,
-        "parts": {"notes": round(pdf_part, 1), "screenshots": round(shot_part, 1), "teaching": round(teach_part, 1)},
-        "counts": {"documents": docs, "screenshots": per_tf, "labeled": labeled, "reviewed": reviewed},
+        "parts": {"notes": round(notes_part, 1), "screenshots": round(shot_part, 1), "teaching": round(teach_part, 1)},
+        "counts": {"documents": docs, "image_notes": notes, "screenshots": per_tf,
+                   "checked": checked, "reviewed": reviewed},
         "tips": tips[:5],
     }
 
 
 def tf_reliability():
-    """How often our detected bias matched YOUR label, per timeframe -> weight multiplier."""
+    """How often our detected bias matched the system's own check of the chart, per timeframe -> weight multiplier."""
     from .models import KnowledgeScreenshot
     out = {}
     for tf in TIMEFRAMES:
@@ -373,25 +503,41 @@ def history_stats():
     return wins, losses
 
 
+def _chunks(text):
+    """Windows of up to 3 sentences/lines. Works for PDF paragraphs and OCR line output."""
+    parts = [" ".join(p.split()) for p in re.split(r"\n\s*\n|(?<=[.!?])\s+|\n", text or "")]
+    parts = [p for p in parts if len(p) > 2][:600]
+    out = []
+    for i in range(len(parts)):
+        c = " ".join(parts[i:i + 3])
+        if 60 <= len(c) <= 900:
+            out.append(c)
+    return out
+
+
 def retrieve_notes():
-    """Best matching paragraph per concept from the uploaded PDF notes."""
-    from .models import KnowledgeDocument
+    """Best matching passage per concept, from PDFs and from text read out of images / SVGs."""
+    from .models import KnowledgeDocument, KnowledgeNote
+    sources = [(d.title, "pdf", d.file, d.text) for d in KnowledgeDocument.objects.all()]
+    sources += [(n.title, n.source, n.file, n.text) for n in KnowledgeNote.objects.all()]
     chunks = []
-    for d in KnowledgeDocument.objects.all():
-        for p in re.split(r"\n\s*\n|(?<=[.!?])\s{2,}", d.text or ""):
-            p = " ".join(p.split())
-            if 60 <= len(p) <= 900:
-                chunks.append((d.title, p))
+    for title, kind, file, text in sources:
+        try:
+            url = file.url
+        except Exception:
+            url = ""
+        chunks += [(title, kind, url, c) for c in _chunks(text)]
     notes = []
     for concept, words in CONCEPTS.items():
         best, score = None, 0
-        for title, p in chunks:
-            low = p.lower()
+        for item in chunks:
+            low = item[3].lower()
             sc = sum(low.count(w) for w in words)
             if sc > score:
-                best, score = (title, p), sc
+                best, score = item, sc
         if best:
-            notes.append({"concept": concept, "doc": best[0], "text": best[1][:380]})
+            notes.append({"concept": concept, "doc": best[0], "kind": best[1], "url": best[2],
+                          "text": best[3][:380]})
     return notes
 
 
@@ -405,18 +551,48 @@ def extract_pdf_text(f):
     from pypdf import PdfReader
     f.seek(0)
     reader = PdfReader(f)
-    text = "\n\n".join((p.extract_text() or "") for p in reader.pages)
+    if reader.is_encrypted:
+        reader.decrypt("")              # many downloaded PDFs use an empty password
+    parts = []
+    for p in reader.pages:
+        try:
+            parts.append(p.extract_text() or "")
+        except Exception:
+            parts.append("")            # one bad page should not fail the document
     f.seek(0)
-    return text, len(reader.pages)
+    return "\n\n".join(parts), len(reader.pages)
 
 
-def quick_scan(f):
-    """Used when a training screenshot is uploaded."""
-    cd = extract_candles(load_image(f))
-    if len(cd["x"]) < MIN_CANDLES:
-        return len(cd["x"]), "neutral"
-    s = analyze_arrays(cd["hi"], cd["lo"], cd["op"], cd["cl"])
-    return len(cd["x"]), tf_bias(s, cd["cl"])[1]
+def scan_chart(cd):
+    """Bias from the first 75% of candles; the system's own label from what the last 25% did."""
+    n = len(cd["x"])
+    if n < MIN_CANDLES:
+        return {"n": n, "bias": "neutral", "label": ""}
+    hi, lo, op, cl = cd["hi"], cd["lo"], cd["op"], cd["cl"]
+    if n >= HINDSIGHT_MIN:
+        cut = int(n * 0.75)
+        s = analyze_arrays(hi[:cut], lo[:cut], op[:cut], cl[:cut])
+        bias = tf_bias(s, cl[:cut])[1]
+        move = float(cl[-1] - cl[cut - 1])
+        label = "bull" if move > s["atr"] else "bear" if move < -s["atr"] else "range"
+    else:
+        s = analyze_arrays(hi, lo, op, cl)
+        bias, label = tf_bias(s, cl)[1], ""
+    return {"n": n, "bias": bias, "label": label}
+
+
+def read_training_image(f):
+    """Any image/SVG -> {'text': notes found in it, 'scan': chart scan or None}."""
+    text = svg_text(f) if is_svg(f) else ""
+    try:
+        img = load_image(f)
+    except ValueError:
+        if text:                        # SVG we cannot draw, but its text is still knowledge
+            return {"text": text, "scan": None}
+        raise
+    if not text:
+        text = ocr_text(img)
+    return {"text": text.strip(), "scan": scan_chart(extract_candles(img))}
 
 
 # --------------------------------------------------------------------------- main entry point
@@ -563,6 +739,7 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
 
     return {
         "signal": signal, "status": status, "confidence": conf, "score": round(score, 1),
+        "knowledge": ctx["knowledge"],
         "direction": direction, "alignment": round(agree * 100),
         "per_timeframe": per_tf,
         **out, "levels_pct": levels_pct,
