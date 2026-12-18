@@ -27,12 +27,29 @@ class KnowledgeDocument(models.Model):
         return self.title
 
 
+class KnowledgeNote(models.Model):
+    """Knowledge read from an image or SVG: annotated charts, infographics, cheat sheets."""
+    SOURCES = [("image", "Image"), ("svg", "SVG")]
+    title = models.CharField(max_length=200)
+    file = models.FileField(upload_to="knowledge/notes/")
+    source = models.CharField(max_length=5, choices=SOURCES, default="image")
+    text = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created"]
+
+    def __str__(self):
+        return self.title
+
+
 class KnowledgeScreenshot(models.Model):
-    """A training screenshot. `label` = what price did next (your teaching signal)."""
+    """A training chart. `label` is decided by the system, never typed by the user."""
     timeframe = models.CharField(max_length=4, choices=TIMEFRAMES)
     symbol = models.CharField(max_length=20, blank=True)
     image = models.ImageField(upload_to="knowledge/shots/")
     label = models.CharField(max_length=6, choices=LABELS, blank=True)
+    label_source = models.CharField(max_length=10, blank=True)  # hindsight | text | ""
     note = models.CharField(max_length=300, blank=True)
     candles_detected = models.PositiveIntegerField(default=0)
     detected_bias = models.CharField(max_length=7, blank=True)  # bull / bear / neutral
