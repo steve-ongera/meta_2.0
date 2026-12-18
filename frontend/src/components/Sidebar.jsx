@@ -60,6 +60,7 @@ function SideItem({ item, onNavigate }) {
         to={item.to}
         end={item.end}
         onClick={onNavigate}
+        title={item.label}
         className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}
       >
         <i className={`bi ${item.icon}`} aria-hidden="true" />
@@ -68,7 +69,7 @@ function SideItem({ item, onNavigate }) {
     )
   }
   return (
-    <button type="button" className="side-link is-soon" aria-disabled="true" title="Coming soon">
+    <button type="button" className="side-link is-soon" aria-disabled="true" aria-label={`${item.label}, coming soon`} title={`${item.label} (coming soon)`}>
       <i className={`bi ${item.icon}`} aria-hidden="true" />
       <span className="side-label">{item.label}</span>
       <span className="side-badge">Soon</span>
@@ -76,13 +77,16 @@ function SideItem({ item, onNavigate }) {
   )
 }
 
-export default function Sidebar({ open, onNavigate, onLogout, user }) {
+export default function Sidebar({ open, collapsed = false, onNavigate, onLogout, user }) {
   const name = user?.username || 'Account'
   const email = user?.email || ''
   const [moreOpen, setMoreOpen] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
   const [theme, setTheme] = useTheme()
   const footRef = useRef(null)
+
+  // The icon rail has no room for the "More" heading, so its links always show
+  const showMore = moreOpen || collapsed
 
   useEffect(() => {
     if (!menuOpen) return undefined
@@ -100,7 +104,7 @@ export default function Sidebar({ open, onNavigate, onLogout, user }) {
 
   return (
     <>
-      <aside className={`sidebar ${open ? 'open' : ''}`}>
+      <aside className={`sidebar ${open ? 'open' : ''} ${collapsed ? 'collapsed' : ''}`}>
         <div className="side-brand">
           <span className="side-brand-name">meta_2.0</span>
         </div>
@@ -113,6 +117,7 @@ export default function Sidebar({ open, onNavigate, onLogout, user }) {
                 to={l.to}
                 end={l.end}
                 onClick={onNavigate}
+                title={l.label}
                 className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}
               >
                 <i className={`bi ${l.icon}`} aria-hidden="true" />
@@ -131,7 +136,7 @@ export default function Sidebar({ open, onNavigate, onLogout, user }) {
               <span>More</span>
               <i className={`bi bi-chevron-down ${moreOpen ? '' : 'collapsed'}`} aria-hidden="true" />
             </button>
-            {moreOpen && (
+            {showMore && (
               <nav aria-label="More">
                 {MORE_LINKS.map((l) => (
                   <SideItem key={l.to} item={l} onNavigate={onNavigate} />
@@ -214,6 +219,7 @@ export default function Sidebar({ open, onNavigate, onLogout, user }) {
             onClick={() => setMenuOpen((v) => !v)}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
+            title={collapsed ? name : undefined}
           >
             <span className="profile-avatar" aria-hidden="true">{name.charAt(0) || '?'}</span>
             <span className="profile-text">

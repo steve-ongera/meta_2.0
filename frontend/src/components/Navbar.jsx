@@ -38,8 +38,9 @@ export default function Navbar({ onMenu }) {
 
   return (
     <header className="navbar">
-      <button className="icon-btn menu-btn" onClick={onMenu} aria-label="Toggle menu">
-        <i className="bi bi-layout-sidebar" aria-hidden="true" />
+      {/* Three-line button: slides the drawer on phones, shrinks or widens the sidebar on desktop */}
+      <button type="button" className="icon-btn menu-btn" onClick={onMenu} aria-label="Toggle sidebar" title="Toggle sidebar">
+        <i className="bi bi-list" aria-hidden="true" />
       </button>
 
       {/* Mobile only; on desktop the brand lives in the sidebar */}

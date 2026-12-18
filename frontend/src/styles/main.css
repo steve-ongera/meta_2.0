@@ -4,16 +4,16 @@
    bar, white bordered cards, terracotta accent, serif headings + clean sans UI.
    Standard radii (6 / 8 / 12). Bootstrap Icons for iconography.
    Sections
-     1.  Design tokens        10. Cards, tiles, page layout
-     2.  Reset + base         11. Knowledge battery
-     3.  Typography           12. Upload slots + dropzone
-     4.  Utilities            13. Analysis result + chart overlays
-     5.  Buttons              14. Signal panel + levels
-     6.  Forms                15. Knowledge page
-     7.  Alerts + badges      16. Login
-     8.  Tables               17. Overlays
-     9.  App shell            18. Responsive
-                              19. Motion + print
+     1.  Design tokens        11. Knowledge battery
+     2.  Reset + base         12. Upload slots + dropzone
+     3.  Typography           13. Analysis result + chart overlays
+     4.  Utilities            14. Signal panel + levels
+     5.  Buttons              15. Knowledge page
+     6.  Forms                16. Login
+     7.  Alerts + badges      17. Overlays
+     8.  Tables               18. Responsive
+     9.  App shell            19. Motion + print
+     10. Cards, tiles         20. Viewer, zoom, drag blocks, conversation
    ============================================================================= */
 
 
@@ -1324,4 +1324,32 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.45; }
 .shot-open { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
 .shot-actions { display: flex; gap: 12px; }
 
+/* Signal card: no coloured bar along the top edge */
 .signal::before { display: none; }
+
+
+/* ---------- 21. Sidebar toggle: icon rail on desktop, drawer on phones */
+.navbar .menu-btn { display: inline-flex; }
+
+@media (min-width: 761px) {
+  .shell { transition: grid-template-columns var(--t-base) var(--ease); }
+  .shell.collapsed { --rail-w: 64px; }
+
+  .sidebar.collapsed { padding: 12px 8px; overflow: visible; }
+  .sidebar.collapsed .side-brand { justify-content: center; padding: 4px 0 14px; }
+  .sidebar.collapsed .side-brand-name { display: block; font-size: 0; line-height: 1; }
+  .sidebar.collapsed .side-brand-name::first-letter { font-size: var(--fs-xl); }
+
+  .sidebar.collapsed .side-link { justify-content: center; padding: 0; }
+  .sidebar.collapsed .side-label,
+  .sidebar.collapsed .side-badge,
+  .sidebar.collapsed .side-group-head,
+  .sidebar.collapsed .profile-text,
+  .sidebar.collapsed .profile-btn > .bi-chevron-expand { display: none; }
+
+  .sidebar.collapsed .side-group { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .sidebar.collapsed .profile-btn { justify-content: center; padding: 6px 0; }
+
+  /* The profile menu opens beside the rail instead of inside it */
+  .sidebar.collapsed .profile-pop { left: calc(100% + 8px); right: auto; bottom: 0; min-width: 220px; }
+}
