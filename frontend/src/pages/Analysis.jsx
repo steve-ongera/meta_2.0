@@ -12,6 +12,7 @@ const SLOTS = [
   ['M5', 'Entry timing'],
 ]
 const OUTCOMES = [['win', 'Won'], ['loss', 'Lost'], ['breakeven', 'Breakeven'], ['skipped', 'Skipped']]
+const KIND = { pdf: 'PDF', image: 'Image', svg: 'SVG' }
 
 export default function Analysis() {
   const { id } = useParams()
@@ -84,9 +85,9 @@ export default function Analysis() {
         <h1 className="page-title">Analysis</h1>
         <KnowledgeMeter status={status} compact />
         <section className="card">
-          <h2>Upload these 4 screenshots</h2>
-          <p className="muted">Same pair, same moment: H4, H1, M15 and M5. Use green and red candles, leave gaps between
-            candles, and hide your own drawings.</p>
+          <h2>Upload these 4 charts</h2>
+          <p className="muted">Same pair, same moment: H4, H1, M15 and M5. PNG, JPG, WebP, GIF or SVG all work. Use
+            green and red candles, leave gaps between candles, and hide your own drawings.</p>
           <div className="slots">
             {SLOTS.map(([tf, hint]) => (
               <UploadSlot key={tf} tf={tf} hint={hint} file={files[tf]} onFile={(f) => setFiles((p) => ({ ...p, [tf]: f }))} />
@@ -139,7 +140,7 @@ export default function Analysis() {
             ))}
           </div>
           {r.timeframes[tab]?.readable === false ? (
-            <p className="error">This screenshot could not be read well enough to draw on. Use green and red candles with gaps between them.</p>
+            <p className="error">This chart could not be read well enough to draw on. Use green and red candles with gaps between them.</p>
           ) : (
             <ChartOverlay image={record.images[tab]} data={r.timeframes[tab]} step={step} />
           )}
@@ -173,7 +174,10 @@ export default function Analysis() {
               <div className="conf-row"><span>Confidence</span><b>{r.confidence}%</b></div>
               <div className="conf-bar"><i style={{ width: `${r.confidence}%` }} /></div>
             </div>
-            <p className="fine">Computed in {r.elapsed_ms} ms</p>
+            <p className="fine">
+              Computed in {r.elapsed_ms} ms
+              {r.knowledge != null && <> using a knowledge level of {r.knowledge}%</>}
+            </p>
           </section>
 
           <section className="card">
@@ -188,9 +192,15 @@ export default function Analysis() {
 
           {r.notes.length > 0 && (
             <section className="card">
-              <h3>From your notes</h3>
+              <h3>From your knowledge</h3>
               {r.notes.map((n) => (
-                <blockquote key={n.concept}><b>{n.concept}</b> {n.text}<cite>{n.doc}</cite></blockquote>
+                <blockquote key={n.concept}>
+                  <b>{n.concept}</b> {n.text}
+                  <cite>
+                    <span className="chip">{KIND[n.kind] || 'Note'}</span>{' '}
+                    {n.url ? <a href={n.url} target="_blank" rel="noreferrer">{n.doc}</a> : n.doc}
+                  </cite>
+                </blockquote>
               ))}
             </section>
           )}
