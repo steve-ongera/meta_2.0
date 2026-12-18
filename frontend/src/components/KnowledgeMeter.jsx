@@ -2,6 +2,7 @@
 export default function KnowledgeMeter({ status, onAnalyze, compact = false }) {
   const pct = status?.percent ?? 0
   const tone = pct < 30 ? 'low' : pct < 60 ? 'mid' : 'high'
+  const noteCount = (status?.counts.documents ?? 0) + (status?.counts.image_notes ?? 0)
   return (
     <section className={`meter ${compact ? 'compact' : ''}`}>
       <div className="meter-head">
@@ -23,9 +24,9 @@ export default function KnowledgeMeter({ status, onAnalyze, compact = false }) {
       {!compact && status && (
         <>
           <div className="meter-parts">
-            <div><b>{status.parts.notes}</b> / 25<span>PDF notes ({status.counts.documents})</span></div>
-            <div><b>{status.parts.screenshots}</b> / 50<span>Screenshots</span></div>
-            <div><b>{status.parts.teaching}</b> / 25<span>Your labels and outcomes</span></div>
+            <div><b>{status.parts.notes}</b> / 25<span>Notes: PDFs and images ({noteCount})</span></div>
+            <div><b>{status.parts.screenshots}</b> / 50<span>Training charts</span></div>
+            <div><b>{status.parts.teaching}</b> / 25<span>Self-checks and outcomes ({status.counts.checked + status.counts.reviewed})</span></div>
           </div>
           <div className="tf-counts">
             {Object.entries(status.counts.screenshots).map(([tf, n]) => (
