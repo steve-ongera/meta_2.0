@@ -1,7 +1,7 @@
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from django.db.models import Avg, Count
-from rest_framework import generics, status
+from rest_framework import generics
 from rest_framework.authtoken.models import Token
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
@@ -9,12 +9,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import services
-from .models import Analysis, KnowledgeDocument, KnowledgeScreenshot, TIMEFRAMES
-from .serializers import (AnalysisListSerializer, AnalysisSerializer, DocumentSerializer, ScreenshotSerializer,
-                          UserSerializer)
+from .models import Analysis, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot, TIMEFRAMES
+from .serializers import (AnalysisListSerializer, AnalysisSerializer, DocumentSerializer, NoteSerializer,
+                          ScreenshotSerializer, UserSerializer)
 
 TF_KEYS = [t[0] for t in TIMEFRAMES]
-IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
 
 
 def _token_response(user):
@@ -75,8 +74,8 @@ class DocumentListCreateView(APIView):
                 continue
             try:
                 text, pages = services.extract_pdf_text(f)
-            except Exception:
-                errors.append(f"{f.name}: this PDF could not be read.")
+            except Exception as exc:
+                errors.append(f"{f.name}: this PDF could not be read ({type(exc).__name__}: {exc}).")
                 continue
             if not text.strip():
                 errors.append(f"{f.name}: no selectable text found (scanned PDF?). Saved, but it adds no searchable notes.")
@@ -89,50 +88,87 @@ class DocumentListCreateView(APIView):
 
 class DocumentDeleteView(generics.DestroyAPIView):
     queryset = KnowledgeDocument.objects.all()
+    serializer_class = DocumentSerializer
 
 
-class ScreenshotListCreateView(APIView):
+class ImageUploadView(APIView):
+    """One door for charts, SVGs and annotated images. The system decides what each file is."""
     parser_classes = [MultiPartParser, FormParser]
 
-    def get(self, request):
-        qs = KnowledgeScreenshot.objects.all()
-        tf = request.query_params.get("timeframe")
-        if tf in TF_KEYS:
-            qs = qs.filter(timeframe=tf)
-        return Response(ScreenshotSerializer(qs[:200], many=True).data)
-
     def post(self, request):
-        tf = request.data.get("timeframe")
-        if tf not in TF_KEYS:
-            return Response({"detail": "Pick a timeframe: H4, H1, M15 or M5."}, status=400)
         files = request.FILES.getlist("images")
         if not files:
-            return Response({"detail": "Choose at least one screenshot."}, status=400)
-        label = request.data.get("label", "")
-        label = label if label in ("bull", "bear", "range") else ""
-        created, errors = [], []
+            return Response({"detail": "Choose at least one image."}, status=400)
+        tf_choice = request.data.get("timeframe", "auto")
+        symbol = (request.data.get("symbol") or "")[:20].upper()
+        charts, notes, errors = [], [], []
+
         for f in files:
-            if f.content_type not in IMAGE_TYPES:
-                errors.append(f"{f.name}: use PNG, JPG or WebP.")
+            if not services.is_supported_image(f):
+                errors.append(f"{f.name}: use PNG, JPG, WebP, GIF, BMP, TIFF or SVG.")
                 continue
             try:
-                n, bias = services.quick_scan(f)
-            except Exception:
-                errors.append(f"{f.name}: this image could not be read.")
+                info = services.read_training_image(f)
+            except Exception as exc:
+                errors.append(f"{f.name}: this image could not be read ({exc}).")
                 continue
-            if n < services.MIN_CANDLES:
-                errors.append(f"{f.name}: only {n} candles read, so it was still saved but adds little knowledge.")
-            shot = KnowledgeScreenshot.objects.create(
-                timeframe=tf, symbol=request.data.get("symbol", "")[:20], image=f, label=label,
-                note=request.data.get("note", "")[:300], candles_detected=n, detected_bias=bias)
-            created.append(ScreenshotSerializer(shot).data)
-        return Response({"created": created, "errors": errors, "status": services.knowledge_status()},
-                        status=201 if created else 400)
+            text, scan = info["text"], info["scan"]
+            title = f.name.rsplit(".", 1)[0]
+            is_chart = bool(scan and scan["n"] >= services.MIN_CANDLES)
+
+            shot = None
+            if is_chart:
+                tf = tf_choice if tf_choice in TF_KEYS else services.guess_timeframe(f.name, text)
+                if not tf:
+                    errors.append(f"{f.name}: looks like a chart but the timeframe is unclear. "
+                                  "Pick H4, H1, M15 or M5 and upload it again.")
+                else:
+                    label = scan["label"]
+                    source = "hindsight" if label else ""
+                    if not label:
+                        label = services.text_bias(text)
+                        source = "text" if label else ""
+                    shot = KnowledgeScreenshot.objects.create(
+                        timeframe=tf, symbol=symbol, image=f, label=label, label_source=source,
+                        candles_detected=scan["n"], detected_bias=scan["bias"])
+                    charts.append(ScreenshotSerializer(shot).data)
+
+            if len(text) >= 40:
+                kind = "svg" if services.is_svg(f) else "image"
+                note = KnowledgeNote.objects.create(
+                    title=title, file=shot.image.name if shot else f, source=kind, text=text)
+                notes.append(NoteSerializer(note).data)
+
+            if not is_chart and len(text) < 40:
+                hint = "" if services.ocr_available() else " (install rapidocr-onnxruntime so text in images can be read)"
+                errors.append(f"{f.name}: no chart candles and no readable text found{hint}.")
+
+        return Response({"charts": charts, "notes": notes, "errors": errors, "status": services.knowledge_status()},
+                        status=201 if (charts or notes) else 400)
 
 
-class ScreenshotDetailView(generics.RetrieveUpdateDestroyAPIView):
+class ScreenshotListView(generics.ListAPIView):
+    serializer_class = ScreenshotSerializer
+
+    def get_queryset(self):
+        qs = KnowledgeScreenshot.objects.all()
+        tf = self.request.query_params.get("timeframe")
+        return (qs.filter(timeframe=tf) if tf in TF_KEYS else qs)[:200]
+
+
+class ScreenshotDetailView(generics.RetrieveDestroyAPIView):
     queryset = KnowledgeScreenshot.objects.all()
     serializer_class = ScreenshotSerializer
+
+
+class NoteListView(generics.ListAPIView):
+    queryset = KnowledgeNote.objects.all()
+    serializer_class = NoteSerializer
+
+
+class NoteDeleteView(generics.DestroyAPIView):
+    queryset = KnowledgeNote.objects.all()
+    serializer_class = NoteSerializer
 
 
 # ------------------------------------------------------------------ analysis
@@ -150,11 +186,12 @@ class AnalysisRunView(APIView):
         files = {tf: request.FILES.get(tf) for tf in TF_KEYS}
         missing = [tf for tf, f in files.items() if not f]
         if missing:
-            return Response({"detail": "Please upload all 4 screenshots (H4, H1, M15 and M5). "
+            return Response({"detail": "Please upload all 4 charts (H4, H1, M15 and M5). "
                                        f"Missing: {', '.join(missing)}.", "missing": missing}, status=400)
-        bad = [tf for tf, f in files.items() if f.content_type not in IMAGE_TYPES]
+        bad = [tf for tf, f in files.items() if not services.is_supported_image(f)]
         if bad:
-            return Response({"detail": f"Use PNG, JPG or WebP for: {', '.join(bad)}."}, status=400)
+            return Response({"detail": f"Use PNG, JPG, WebP, GIF, BMP, TIFF or SVG for: {', '.join(bad)}."},
+                            status=400)
         try:
             result = services.run_analysis(files, _num(request.data.get("m5_high")), _num(request.data.get("m5_low")))
         except Exception as exc:
