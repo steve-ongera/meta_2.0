@@ -1,59 +1,67 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  deleteDocument, deleteScreenshot, getKnowledgeStatus, listDocuments, listScreenshots,
-  updateScreenshot, uploadDocuments, uploadScreenshots,
+  deleteDocument, deleteNote, deleteScreenshot, getKnowledgeStatus, listDocuments, listNotes,
+  listScreenshots, uploadDocuments, uploadImages,
 } from '../services/api'
 import KnowledgeMeter from '../components/KnowledgeMeter.jsx'
 
 const TFS = ['H4', 'H1', 'M15', 'M5']
-const LABELS = [['', 'No label'], ['bull', 'Went up'], ['bear', 'Went down'], ['range', 'Ranged']]
+const NEXT = { bull: 'Went up', bear: 'Went down', range: 'Ranged' }
+const NEXT_FROM = { hindsight: 'from the last candles of the chart', text: 'from the notes written on the image' }
+const isPdf = (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
 
 export default function Knowledge() {
   const [status, setStatus] = useState(null)
   const [docs, setDocs] = useState([])
+  const [notes, setNotes] = useState([])
   const [shots, setShots] = useState([])
   const [filter, setFilter] = useState('H4')
-  const [tf, setTf] = useState('H4')
+  const [tf, setTf] = useState('auto')
   const [symbol, setSymbol] = useState('')
-  const [label, setLabel] = useState('')
-  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
+  const [drag, setDrag] = useState(false)
   const [msg, setMsg] = useState({ ok: '', err: '' })
 
   const refresh = useCallback(() => {
     getKnowledgeStatus().then(setStatus).catch(() => {})
     listDocuments().then(setDocs).catch(() => {})
+    listNotes().then(setNotes).catch(() => {})
     listScreenshots(filter).then(setShots).catch(() => {})
   }, [filter])
   useEffect(refresh, [refresh])
 
-  const report = (res, what) => setMsg({
-    ok: res.created.length ? `Added ${res.created.length} ${what}.` : '',
-    err: res.errors.join(' '),
-  })
-
-  const onPdfs = async (e) => {
-    const files = [...e.target.files]; e.target.value = ''
-    if (!files.length) return
+  // One door for everything: PDFs go to the PDF reader, images and SVGs go to the image reader.
+  const addFiles = async (all) => {
+    if (!all.length) return
+    const pdfs = all.filter(isPdf)
+    const images = all.filter((f) => !isPdf(f))
     setBusy(true); setMsg({ ok: '', err: '' })
-    try { report(await uploadDocuments(files), 'PDF note(s)') } catch (err) { setMsg({ ok: '', err: err.message }) }
+    const added = []; const errors = []
+    if (pdfs.length) {
+      try {
+        const r = await uploadDocuments(pdfs)
+        if (r.created.length) added.push(`${r.created.length} PDF note(s)`)
+        errors.push(...r.errors)
+      } catch (e) { errors.push(e.message) }
+    }
+    if (images.length) {
+      try {
+        const r = await uploadImages({ files: images, timeframe: tf, symbol })
+        if (r.charts.length) {
+          added.push(`${r.charts.length} chart(s)`)
+          const first = r.charts[0].timeframe
+          if (TFS.includes(first)) setFilter(first)
+        }
+        if (r.notes.length) added.push(`${r.notes.length} image note(s)`)
+        errors.push(...r.errors)
+      } catch (e) { errors.push(e.message) }
+    }
+    setMsg({ ok: added.length ? `Added ${added.join(', ')}.` : '', err: errors.join(' ') })
     setBusy(false); refresh()
   }
 
-  const onShots = async (e) => {
-    const files = [...e.target.files]; e.target.value = ''
-    if (!files.length) return
-    setBusy(true); setMsg({ ok: '', err: '' })
-    try { report(await uploadScreenshots({ timeframe: tf, files, symbol, label, note }), `${tf} screenshot(s)`) }
-    catch (err) { setMsg({ ok: '', err: err.message }) }
-    setBusy(false); setFilter(tf); refresh()
-  }
-
-  const setShotLabel = async (s, value) => {
-    const u = await updateScreenshot(s.id, { label: value })
-    setShots((list) => list.map((x) => (x.id === s.id ? u : x)))
-    getKnowledgeStatus().then(setStatus)
-  }
+  const onPick = (e) => { const files = [...e.target.files]; e.target.value = ''; addFiles(files) }
+  const onDrop = (e) => { e.preventDefault(); setDrag(false); addFiles([...e.dataTransfer.files]) }
 
   return (
     <div className="page">
@@ -63,15 +71,43 @@ export default function Knowledge() {
       {msg.err && <p className="error">{msg.err}</p>}
 
       <section className="card">
-        <div className="card-head">
-          <h2>PDF notes</h2>
-          <label className="btn primary">
-            {busy ? 'Uploading' : 'Add PDFs'}
-            <input type="file" accept="application/pdf" multiple hidden onChange={onPdfs} disabled={busy} />
+        <h2>Add knowledge</h2>
+        <p className="muted">
+          Drop anything here: PDF notes, chart screenshots, SVG files, or images that already have analysis written on
+          them. The system works out what each file is, reads any text in it, and for charts decides by itself what
+          price did next. You do not need to label anything.
+        </p>
+
+        <div className="form-row">
+          <label>Timeframe for charts
+            <select value={tf} onChange={(e) => setTf(e.target.value)}>
+              <option value="auto">Auto-detect</option>
+              {TFS.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
           </label>
+          <label>Symbol<input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="optional" /></label>
         </div>
-        <p className="muted">Short notes on FVG, BOS, liquidity and entries. Relevant passages are shown next to each analysis.</p>
-        {docs.length === 0 ? <p className="empty">No notes yet.</p> : (
+
+        <label
+          className={`dropzone ${drag ? 'over' : ''}`}
+          onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={onDrop}
+        >
+          <strong>{busy ? 'Reading files' : 'Drop files here or click to choose'}</strong>
+          <span>PDF, PNG, JPG, WebP, GIF, BMP, TIFF, SVG</span>
+          <input type="file" hidden multiple disabled={busy} onChange={onPick}
+            accept="application/pdf,.pdf,image/*,.svg,image/svg+xml" />
+        </label>
+        <p className="fine">
+          With Auto-detect, the timeframe is read from the file name (for example GBPUSD_M15.png) or the text in the
+          image. If it cannot be found, you will be asked to pick one.
+        </p>
+      </section>
+
+      <section className="card">
+        <h2>PDF notes</h2>
+        {docs.length === 0 ? <p className="empty">No PDF notes yet.</p> : (
           <ul className="doc-list">
             {docs.map((d) => (
               <li key={d.id}>
@@ -85,26 +121,27 @@ export default function Knowledge() {
       </section>
 
       <section className="card">
-        <h2>Training screenshots</h2>
-        <p className="muted">Add many charts per timeframe. If you know what price did next, set the label: the system
-          compares it with what it detected and weights that timeframe accordingly.</p>
-        <div className="form-row">
-          <label>Timeframe
-            <select value={tf} onChange={(e) => setTf(e.target.value)}>{TFS.map((t) => <option key={t}>{t}</option>)}</select>
-          </label>
-          <label>Symbol<input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="optional" /></label>
-          <label>What happened next
-            <select value={label} onChange={(e) => setLabel(e.target.value)}>
-              {LABELS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-            </select>
-          </label>
-          <label>Note<input value={note} onChange={(e) => setNote(e.target.value)} placeholder="optional" /></label>
-        </div>
-        <label className="btn primary">
-          {busy ? 'Reading charts' : `Add ${tf} screenshots`}
-          <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={onShots} disabled={busy} />
-        </label>
+        <h2>Image and SVG notes</h2>
+        <p className="muted">Text the system read out of your images. It is searched next to every analysis, just like PDF notes.</p>
+        {notes.length === 0 ? <p className="empty">No image notes yet.</p> : (
+          <ul className="doc-list">
+            {notes.map((n) => (
+              <li key={n.id}>
+                <a href={n.url} target="_blank" rel="noreferrer">{n.title}</a>
+                <span><span className="chip">{n.source.toUpperCase()}</span> {n.chars.toLocaleString()} characters. {n.preview}</span>
+                <button className="link-btn danger" onClick={() => deleteNote(n.id).then(refresh)}>Remove</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
+      <section className="card">
+        <h2>Training charts</h2>
+        <p className="muted">
+          For charts with 40 or more candles, the system studies the first part, then checks itself against what the
+          last part actually did. Timeframes it reads well get more weight.
+        </p>
         <div className="tabs spaced">
           {TFS.map((t) => (
             <button key={t} className={`tab ${filter === t ? 'active' : ''}`} onClick={() => setFilter(t)}>
@@ -112,16 +149,18 @@ export default function Knowledge() {
             </button>
           ))}
         </div>
-        {shots.length === 0 ? <p className="empty">No {filter} screenshots yet.</p> : (
+        {shots.length === 0 ? <p className="empty">No {filter} charts yet.</p> : (
           <div className="shot-grid">
             {shots.map((s) => (
               <figure key={s.id} className="shot">
-                <img src={s.url} alt={`${s.timeframe} training screenshot`} loading="lazy" />
+                <img src={s.url} alt={`${s.timeframe} training chart`} loading="lazy" />
                 <figcaption>
                   <span>{s.candles_detected} candles, read as {s.detected_bias || 'n/a'}</span>
-                  <select value={s.label} onChange={(e) => setShotLabel(s, e.target.value)}>
-                    {LABELS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-                  </select>
+                  <span>
+                    {s.label
+                      ? `Price then: ${NEXT[s.label]} (${NEXT_FROM[s.label_source] || 'system'})`
+                      : 'No outcome visible in this chart'}
+                  </span>
                   <button className="link-btn danger" onClick={() => deleteScreenshot(s.id).then(refresh)}>Remove</button>
                 </figcaption>
               </figure>
