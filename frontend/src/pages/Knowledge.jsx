@@ -8,7 +8,7 @@ import Lightbox from '../components/Lightbox.jsx'
 
 const TFS = ['H4', 'H1', 'M15', 'M5']
 const NEXT = { bull: 'Went up', bear: 'Went down', range: 'Ranged' }
-const NEXT_FROM = { hindsight: 'from the last candles of the chart', text: 'from the notes written on the image' }
+const NEXT_FROM = { hindsight: 'from the last candles of the chart', text: 'from the notes written on the image', backtest: 'from your backtest trade' }
 const isPdf = (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
 
 export default function Knowledge() {

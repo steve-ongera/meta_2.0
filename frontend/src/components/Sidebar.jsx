@@ -7,7 +7,6 @@ import { NAV_LINKS } from './navLinks'
 const MORE_LINKS = [
   { to: '/watchlist', label: 'Watchlist', icon: 'bi-star', ready: false },
   { to: '/journal', label: 'Trade journal', icon: 'bi-journal-text', ready: false },
-  { to: '/backtest', label: 'Backtesting', icon: 'bi-clock-history', ready: false },
   { to: '/calendar', label: 'Economic calendar', icon: 'bi-calendar-event', ready: false },
   { to: '/alerts', label: 'Alerts', icon: 'bi-bell', ready: false },
   { to: '/strategies', label: 'Strategies', icon: 'bi-lightbulb', ready: false },

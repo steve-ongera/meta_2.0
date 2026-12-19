@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar.jsx'
 import Login from './pages/Login.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import Analysis from './pages/Analysis.jsx'
+import Backtest from './pages/Backtest.jsx'
 import Knowledge from './pages/Knowledge.jsx'
 import Reports from './pages/Reports.jsx'
 
@@ -66,6 +67,8 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/analysis" element={<Analysis />} />
         <Route path="/analysis/:id" element={<Analysis />} />
+        <Route path="/backtest" element={<Backtest />} />
+        <Route path="/backtest/:id" element={<Backtest />} />
         <Route path="/knowledge" element={<Knowledge />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
