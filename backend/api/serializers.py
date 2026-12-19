@@ -1,7 +1,7 @@
 from django.contrib.auth.models import User
 from rest_framework import serializers
 
-from .models import Analysis, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot
+from .models import Analysis, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot, Backtest
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -75,3 +75,25 @@ class AnalysisListSerializer(AnalysisSerializer):
     """Lighter payload for lists (no heavy overlay geometry)."""
     class Meta(AnalysisSerializer.Meta):
         fields = [f for f in AnalysisSerializer.Meta.fields if f not in ("result", "images")]
+
+
+
+class BacktestSerializer(serializers.ModelSerializer):
+    images = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Backtest
+        fields = ["id", "symbol", "side", "outcome", "r_multiple", "engine_signal", "engine_agrees", "confidence",
+                  "notes", "lesson", "elapsed_ms", "created", "images", "result"]
+        read_only_fields = ["id", "symbol", "r_multiple", "engine_signal", "engine_agrees", "confidence",
+                            "elapsed_ms", "created", "images", "result"]
+
+    def get_images(self, obj):
+        pairs = (("H4", obj.h4), ("H1", obj.h1), ("M15", obj.m15), ("M5", obj.m5))
+        return {tf: f.url for tf, f in pairs if f}
+
+
+class BacktestListSerializer(BacktestSerializer):
+    """Lighter payload for the history list."""
+    class Meta(BacktestSerializer.Meta):
+        fields = [f for f in BacktestSerializer.Meta.fields if f not in ("result", "images")]

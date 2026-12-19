@@ -12,7 +12,8 @@ Pipeline (no external API, no internet, OpenCV + NumPy; OCR and SVG rendering ar
 
 Knowledge sources: PDFs, plus any image or SVG. Text inside images is read with OCR (rapidocr / pytesseract),
 text inside SVGs is read straight from the file. Training charts label themselves by holding back the last
-25% of candles and checking what price did there.
+25% of candles and checking what price did there. Backtests (see backtest.py) add their charts and results
+to the same knowledge.
 
 Internally all prices are "up" coordinates u = image_height - pixel_y, so higher = higher price.
 Bearish setups are solved by mirroring (u -> -u) and reusing the bullish logic.
@@ -273,6 +274,19 @@ def extract_candles(img):
     return {"x": xs, "hi": hi, "lo": lo, "op": op, "cl": cl, "W": W, "H": H, "pitch": max(pitch, 2.0)}
 
 
+def truncate_candles(cd, x_cut):
+    """Keep only the candles that formed before x_cut (pixels). Leaves the data alone if too few would remain.
+    Used by backtests so the engine reads the chart as it looked before the entry."""
+    keep = cd["x"] < x_cut - 0.5 * cd["pitch"]
+    if int(keep.sum()) < MIN_CANDLES:
+        return cd
+    out = dict(cd)
+    for k in ("x", "hi", "lo", "op", "cl"):
+        out[k] = cd[k][keep]
+    out["u_full"] = (float(cd["lo"].min()), float(cd["hi"].max()))
+    return out
+
+
 # --------------------------------------------------------------------------- structure
 def find_swings(hi, lo, k=SWING_K):
     sh, sl = [], []
@@ -500,12 +514,15 @@ def build_overlay(cd, s, setup=None, direction=None):
 
 # --------------------------------------------------------------------------- knowledge (DB-backed)
 def knowledge_status():
-    from .models import Analysis, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot
+    from .models import Analysis, Backtest, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot
     docs = KnowledgeDocument.objects.count()
     notes = KnowledgeNote.objects.count()
     per_tf = {tf: KnowledgeScreenshot.objects.filter(timeframe=tf).count() for tf in TIMEFRAMES}
     checked = KnowledgeScreenshot.objects.exclude(label="").count()
-    reviewed = Analysis.objects.filter(outcome__in=["win", "loss", "breakeven"]).count()
+    closed = ["win", "loss", "breakeven"]
+    # every closed analysis and every closed backtest is teaching material
+    reviewed = (Analysis.objects.filter(outcome__in=closed).count()
+                + Backtest.objects.filter(outcome__in=closed).count())
 
     notes_part = min((docs + notes) / TARGETS["notes"], 1) * 25
     shot_part = sum(min(n / TARGETS["shots_per_tf"], 1) for n in per_tf.values()) / 4 * 50
@@ -519,7 +536,7 @@ def knowledge_status():
         if n < TARGETS["shots_per_tf"]:
             tips.append(f"Add {TARGETS['shots_per_tf'] - n} more {tf} chart(s).")
     if checked + reviewed < TARGETS["labeled"]:
-        tips.append("Upload charts with 40+ candles so the system can check itself, and mark analysis outcomes.")
+        tips.append("Upload charts with 40+ candles so the system can check itself, run backtests and mark analysis outcomes.")
     level = ("Empty" if pct < 5 else "Beginner" if pct < 30 else "Learning" if pct < 60
              else "Capable" if pct < 85 else "Well trained")
     return {
@@ -548,9 +565,13 @@ def tf_reliability():
 
 
 def history_stats():
-    from .models import Analysis
-    wins = Analysis.objects.filter(outcome="win").count()
-    losses = Analysis.objects.filter(outcome="loss").count()
+    """Wins and losses of the engine's own calls: analyses you marked, plus backtests where the engine
+    would have taken the same trade you did."""
+    from .models import Analysis, Backtest
+    wins = (Analysis.objects.filter(outcome="win").count()
+            + Backtest.objects.filter(engine_agrees=True, outcome="win").count())
+    losses = (Analysis.objects.filter(outcome="loss").count()
+              + Backtest.objects.filter(engine_agrees=True, outcome="loss").count())
     return wins, losses
 
 
@@ -654,16 +675,25 @@ def _fmt(price):
     return round(float(price), d)
 
 
-def run_analysis(files, m5_high=None, m5_low=None, context=None):
+def run_analysis(files, m5_high=None, m5_low=None, context=None, cut_x=None, entry_tf="M5"):
+    """files: dict of timeframe -> uploaded file. Charts that are missing are skipped (backtests may upload
+    only H1 + M15).
+    entry_tf: the timeframe the entry model runs on (M5 normally, M15 when only H1 + M15 were uploaded).
+    m5_high / m5_low: highest and lowest price visible on the entry chart.
+    cut_x: backtests pass the pixel x of the entry so only earlier candles of the entry chart are read."""
     t0 = time.perf_counter()
     ctx = context or gather_context()
     warnings, reasoning = [], []
     data, structs, overlays, imgs = {}, {}, {}, {}
 
     for tf in TIMEFRAMES:
+        if files.get(tf) is None:
+            continue                                   # backtests may upload only H1 + M15
         img = load_image(files[tf])
         imgs[tf] = img
         cd = extract_candles(img)
+        if tf == entry_tf and cut_x:
+            cd = truncate_candles(cd, cut_x)        # only look at candles before the entry
         data[tf] = cd
         if len(cd["x"]) < MIN_CANDLES:
             warnings.append(f"{tf}: only {len(cd['x'])} candles could be read. Use green/red candles with gaps "
@@ -690,25 +720,25 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
                     if per_tf[tf]["dir"] == direction) / total_w
 
     signal, status, score, setup = "WAIT", "WAIT", 0.0, None
-    if "M5" not in structs:
-        reasoning.append("The M5 screenshot could not be read, so no entry can be computed.")
+    if entry_tf not in structs:
+        reasoning.append(f"The {entry_tf} screenshot could not be read, so no entry can be computed.")
     elif direction == "neutral":
         reasoning.append("Timeframes disagree (no clear higher-timeframe direction). Standing aside.")
     else:
-        cd5, s5 = data["M5"], structs["M5"]
+        cd5, s5 = data[entry_tf], structs[entry_tf]
         setup = solve_direction(direction, cd5["hi"], cd5["lo"], cd5["op"], cd5["cl"], s5)
         word = "bullish" if direction == "bull" else "bearish"
         reasoning.append(f"Higher-timeframe bias is {word} ({round(agree * 100)}% of weighted timeframes agree).")
         sweep_name = "sell-side" if direction == "bull" else "buy-side"
         if setup.get("sweep"):
-            reasoning.append(f"M5 swept {sweep_name} liquidity"
+            reasoning.append(f"{entry_tf} swept {sweep_name} liquidity"
                              f"{' (equal ' + ('lows' if direction == 'bull' else 'highs') + ')' if setup['sweep']['eq'] else ''}.")
         else:
-            reasoning.append(f"No recent {sweep_name} liquidity sweep on M5.")
+            reasoning.append(f"No recent {sweep_name} liquidity sweep on {entry_tf}.")
         if setup.get("bos"):
-            reasoning.append(f"M5 printed a {word} break of structure after that.")
+            reasoning.append(f"{entry_tf} printed a {word} break of structure after that.")
         else:
-            reasoning.append(f"No {word} BOS on M5 yet.")
+            reasoning.append(f"No {word} BOS on {entry_tf} yet.")
         if setup.get("fvg"):
             if setup.get("fallback"):
                 reasoning.append(f"No new FVG formed after the sweep, so the {word} FVG that started the move "
@@ -754,17 +784,17 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
     # ---- overlays for every readable timeframe
     for tf, s in structs.items():
         cd = data[tf]
-        ov = build_overlay(cd, s, setup if tf == "M5" else None, direction if tf == "M5" else None)
+        ov = build_overlay(cd, s, setup if tf == entry_tf else None, direction if tf == entry_tf else None)
         ov["readable"] = True
         overlays[tf] = ov
 
-    # ---- trade block + price mapping (M5 only)
+    # ---- trade block + price mapping (entry chart only)
     out = {"entry": None, "stop_loss": None, "take_profit": None, "rr": None}
     levels_pct, trade_notes = None, []
     if signal != "WAIT" and setup and setup.get("entry") is not None:
-        cd5 = data["M5"]
+        cd5 = data[entry_tf]
         H, W = cd5["H"], cd5["W"]
-        u_min, u_max = float(cd5["lo"].min()), float(cd5["hi"].max())
+        u_min, u_max = cd5.get("u_full") or (float(cd5["lo"].min()), float(cd5["hi"].max()))
         span = (u_max - u_min) or 1.0
         pct = lambda u: round((u - u_min) / span * 100, 1)
         levels_pct = {"entry": pct(setup["entry"]), "stop_loss": pct(setup["stop"]), "take_profit": pct(setup["tp"])}
@@ -774,18 +804,18 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
         if m5_high is not None and m5_low is not None and m5_high > m5_low:
             px = lambda u: m5_low + (u - u_min) / span * (m5_high - m5_low)
         else:
-            cal = calibrate_price_axis(imgs["M5"])
+            cal = calibrate_price_axis(imgs[entry_tf])
             if cal:
                 a, b = cal
                 px = lambda u: a * u + b
-                reasoning.append("Price levels were read from the price axis of your M5 chart.")
+                reasoning.append(f"Price levels were read from the price axis of your {entry_tf} chart.")
         prices = None
         if px:
             prices = {"entry": _fmt(px(setup["entry"])), "stop": _fmt(px(setup["stop"])), "tp": _fmt(px(setup["tp"]))}
             out["entry"], out["stop_loss"], out["take_profit"] = prices["entry"], prices["stop"], prices["tp"]
         else:
             warnings.append("Could not read prices from the chart. Enter the highest and lowest price visible on the "
-                            "M5 chart to get exact levels. Until then levels are shown as positions on the chart.")
+                            f"{entry_tf} chart to get exact levels. Until then levels are shown as positions on the chart.")
         out["rr"] = round(float(setup["rr"]), 2)
 
         # plain-language reasons that are also drawn on the chart
@@ -805,7 +835,7 @@ def run_analysis(files, m5_high=None, m5_low=None, context=None):
 
         x = cd5["x"]
         fi = setup["fvg"]["i"]
-        overlays["M5"]["trade"] = {
+        overlays[entry_tf]["trade"] = {
             "direction": "buy" if direction == "bull" else "sell",
             "label": ("BUY" if direction == "bull" else "SELL") + (" NOW" if setup["state"] == "in_zone" else " LIMIT"),
             "x1": round(float(x[fi]), 1), "x2": round(float(min(x[-1] + cd5["pitch"] * 14, W * 0.97)), 1),

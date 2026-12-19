@@ -7,11 +7,12 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from . import backtest as bt_engine
+from django.db.models import Sum
 from . import services
-from .models import Analysis, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot, TIMEFRAMES
-from .serializers import (AnalysisListSerializer, AnalysisSerializer, DocumentSerializer, NoteSerializer,
-                          ScreenshotSerializer, UserSerializer)
+from .models import Analysis, Backtest, KnowledgeDocument, KnowledgeNote, KnowledgeScreenshot, TIMEFRAMES
+from .serializers import (AnalysisListSerializer, AnalysisSerializer, BacktestListSerializer, DocumentSerializer, NoteSerializer,
+                          ScreenshotSerializer, UserSerializer, BacktestSerializer)
 
 TF_KEYS = [t[0] for t in TIMEFRAMES]
 
@@ -266,4 +267,89 @@ class ReportsView(APIView):
             "avg_ms": round(mine.aggregate(a=Avg("elapsed_ms"))["a"] or 0, 1),
             "by_symbol": by_symbol, "curve": curve,
             "by_signal": {"BUY": mine.filter(signal="BUY").count(), "SELL": mine.filter(signal="SELL").count()},
+        })
+
+
+
+class BacktestRunView(APIView):
+    """2 charts (H1 + M15) or all 4. The engine does the rest."""
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        files = {tf: request.FILES.get(tf) for tf in TF_KEYS}
+        missing = [tf for tf in ("H1", "M15") if not files[tf]]
+        if missing:
+            return Response({"detail": f"Upload at least the H1 and M15 charts. Missing: {', '.join(missing)}."},
+                            status=400)
+        if bool(files["H4"]) != bool(files["M5"]):
+            return Response({"detail": "Upload either 2 charts (H1 and M15) or all 4 (H4, H1, M15 and M5)."},
+                            status=400)
+        files = {tf: f for tf, f in files.items() if f}
+        bad = [tf for tf, f in files.items() if not services.is_supported_image(f)]
+        if bad:
+            return Response({"detail": f"Use PNG, JPG, WebP, GIF, BMP, TIFF or SVG for: {', '.join(bad)}."}, status=400)
+
+        side = request.data.get("side")
+        outcome = request.data.get("outcome")
+        try:
+            result = bt_engine.run_backtest(
+                files, _num(request.data.get("m5_high")), _num(request.data.get("m5_low")),
+                side if side in ("long", "short") else None,
+                outcome if outcome in bt_engine.OUTCOMES else None)
+        except Exception as exc:
+            return Response({"detail": f"Backtest failed: {exc}"}, status=422)
+
+        info = result["backtest"]
+        trade = info["trade"]
+        bt = Backtest.objects.create(
+            user=request.user, symbol=(request.data.get("symbol") or "")[:20].upper(),
+            h4=files.get("H4"), h1=files["H1"], m15=files["M15"], m5=files.get("M5"),
+            result=result, side=trade["side"], outcome=trade["outcome"],
+            r_multiple=bt_engine.r_multiple(trade, result.get("rr")),
+            engine_signal=result["signal"], engine_agrees=info["agrees"], confidence=result["confidence"],
+            notes=(request.data.get("notes") or "")[:2000], lesson="\n".join(info["review"]),
+            elapsed_ms=result["elapsed_ms"])
+        try:
+            bt_engine.learn_from_backtest(bt)
+        except Exception:
+            pass                                   # learning must never break saving the backtest
+        return Response(BacktestSerializer(bt).data, status=201)
+
+
+class BacktestListView(generics.ListAPIView):
+    serializer_class = BacktestListSerializer
+
+    def get_queryset(self):
+        return Backtest.objects.filter(user=self.request.user)[:200]
+
+
+class BacktestDetailView(generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = BacktestSerializer
+
+    def get_queryset(self):
+        return Backtest.objects.filter(user=self.request.user)
+
+    def perform_update(self, serializer):
+        bt = serializer.save()
+        trade = ((bt.result or {}).get("backtest") or {}).get("trade") or {}
+        bt.r_multiple = bt_engine.r_multiple({"rr": trade.get("rr"), "outcome": bt.outcome}, (bt.result or {}).get("rr"))
+        bt.save(update_fields=["r_multiple"])
+
+
+class BacktestStatsView(APIView):
+    def get(self, request):
+        mine = Backtest.objects.filter(user=request.user)
+        closed = mine.filter(outcome__in=["win", "loss", "breakeven"])
+        wins, losses = closed.filter(outcome="win").count(), closed.filter(outcome="loss").count()
+        agreed = closed.filter(engine_agrees=True)
+        a_wins, a_losses = agreed.filter(outcome="win").count(), agreed.filter(outcome="loss").count()
+        net_r = closed.aggregate(s=Sum("r_multiple"))["s"] or 0
+        return Response({
+            "total": mine.count(), "closed": closed.count(), "wins": wins, "losses": losses,
+            "breakeven": closed.filter(outcome="breakeven").count(),
+            "win_rate": round(wins / (wins + losses) * 100, 1) if (wins + losses) else None,
+            "net_r": round(net_r, 2),
+            "avg_r": round(net_r / closed.count(), 2) if closed.count() else None,
+            "engine_agree_rate": round(agreed.count() / closed.count() * 100, 1) if closed.count() else None,
+            "engine_win_rate": round(a_wins / (a_wins + a_losses) * 100, 1) if (a_wins + a_losses) else None,
         })

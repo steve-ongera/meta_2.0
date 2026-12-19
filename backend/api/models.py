@@ -80,3 +80,32 @@ class Analysis(models.Model):
 
     class Meta:
         ordering = ["-created"]
+
+
+BT_OUTCOMES = [
+    ("win", "Win"), ("loss", "Loss"), ("breakeven", "Breakeven"), ("open", "Still open"), ("unknown", "Unknown"),
+]
+
+
+class Backtest(models.Model):
+    """A past trade replayed on 2 (H1 + M15) or 4 screenshots. Kept for reference and fed back into the engine."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="backtests")
+    symbol = models.CharField(max_length=20, blank=True)
+    h4 = models.ImageField(upload_to="backtests/", blank=True, null=True)
+    h1 = models.ImageField(upload_to="backtests/", blank=True, null=True)
+    m15 = models.ImageField(upload_to="backtests/", blank=True, null=True)
+    m5 = models.ImageField(upload_to="backtests/", blank=True, null=True)
+    result = models.JSONField(default=dict)                 # engine analysis + the "backtest" block
+    side = models.CharField(max_length=5, blank=True)       # long / short
+    outcome = models.CharField(max_length=10, choices=BT_OUTCOMES, default="unknown")
+    r_multiple = models.FloatField(null=True, blank=True)
+    engine_signal = models.CharField(max_length=5, default="WAIT")
+    engine_agrees = models.BooleanField(null=True, blank=True)
+    confidence = models.FloatField(default=0)
+    notes = models.TextField(blank=True)
+    lesson = models.TextField(blank=True)
+    elapsed_ms = models.FloatField(default=0)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created"]

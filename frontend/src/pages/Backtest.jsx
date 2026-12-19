@@ -17,7 +17,10 @@ const ALL = [
   ['M15', 'Entry area'],
   ['M5', 'Entry, with the long/short tool'],
 ]
-const MODES = [['2', '2 charts', 'H4 + M5'], ['4', '4 charts', 'H4, H1, M15, M5']]
+const MODES = [['2', '2 charts', 'H1 + M15'], ['4', '4 charts', 'H4, H1, M15, M5']]
+// With 2 charts H1 gives the trend and M15 is the entry chart; with 4 charts M5 is the entry chart.
+const HINTS_2 = { H1: 'Trend: up or down', M15: 'Entry, with the long/short tool' }
+const entryOf = (mode) => (mode === '2' ? 'M15' : 'M5')
 const OUT = { win: 'Win', loss: 'Loss', breakeven: 'Breakeven', open: 'Still open', unknown: 'Unknown' }
 const OUT_CLASS = { win: 'bull', loss: 'bear', breakeven: 'amber', open: 'blue', unknown: '' }
 const VIEW = { agreed: ['bull', 'Engine agreed'], waited: ['amber', 'Engine waited'], opposed: ['bear', 'Engine opposed'] }
@@ -52,7 +55,10 @@ function BacktestHome() {
   const [filter, setFilter] = useState('all')
   const [viewer, setViewer] = useState(null)
 
-  const slots = mode === '2' ? ALL.filter(([tf]) => tf === 'H4' || tf === 'M5') : ALL
+  const entryTf = entryOf(mode)
+  const slots = mode === '2'
+    ? ALL.filter(([tf]) => tf === 'H1' || tf === 'M15').map(([tf]) => [tf, HINTS_2[tf]])
+    : ALL
   const missing = slots.map(([tf]) => tf).filter((tf) => !files[tf])
   const previews = usePreviews(files)
 
@@ -103,7 +109,7 @@ function BacktestHome() {
       <section className="card">
         <h2>Replay a past trade</h2>
         <p className="muted">
-          Upload screenshots from a past moment. On the M5 chart, keep the TradingView long or short tool so the engine
+          Upload screenshots from a past moment. On the {entryTf} chart, keep the TradingView long or short tool so the engine
           can see your entry, stop and target. It replays the candles after your entry to find the result, then reads
           the chart as it looked before your entry and compares.
         </p>
@@ -132,8 +138,8 @@ function BacktestHome() {
 
         <div className="form-row">
           <label>Symbol<input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="GBPUSD" /></label>
-          <label>Highest price on M5 chart (optional)<input type="number" step="any" value={m5High} onChange={(e) => setM5High(e.target.value)} placeholder="1.27850" /></label>
-          <label>Lowest price on M5 chart (optional)<input type="number" step="any" value={m5Low} onChange={(e) => setM5Low(e.target.value)} placeholder="1.26900" /></label>
+          <label>Highest price on {entryTf} chart (optional)<input type="number" step="any" value={m5High} onChange={(e) => setM5High(e.target.value)} placeholder="1.27850" /></label>
+          <label>Lowest price on {entryTf} chart (optional)<input type="number" step="any" value={m5Low} onChange={(e) => setM5Low(e.target.value)} placeholder="1.26900" /></label>
         </div>
         <label>Notes (optional)
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Why you took this trade, what you would change" maxLength={2000} />
@@ -232,7 +238,7 @@ function BacktestResult({ id }) {
   useEffect(() => {
     setRec(null); setError('')
     getBacktest(id).then((a) => {
-      setRec(a); setNotes(a.notes || ''); setLesson(a.lesson || ''); setTab('M5')
+      setRec(a); setNotes(a.notes || ''); setLesson(a.lesson || ''); setTab(a.result?.backtest?.entry_tf || 'M5')
     }).catch((e) => setError(e.message))
   }, [id])
   useEffect(() => () => clearInterval(timer.current), [])
@@ -262,6 +268,7 @@ function BacktestResult({ id }) {
   const r = rec.result
   const bt = r.backtest
   const trade = bt.trade
+  const entryTf = bt.entry_tf || 'M5'
   const isSignal = r.signal !== 'WAIT'
   const present = ALL.map(([tf]) => tf).filter((tf) => rec.images[tf])
   const level = (k) => (r[k] != null ? r[k] : 'n/a')
@@ -368,7 +375,7 @@ function BacktestResult({ id }) {
               <div className="bubble">
                 <h4>Engine entry</h4>
                 <ul className="reasons">{r.trade_notes.map((t, i) => <li key={i}>{t}</li>)}</ul>
-                <p className="fine">Drawn on the M5 chart. Your own tool is still visible in the screenshot.</p>
+                <p className="fine">Drawn on the {entryTf} chart. Your own tool is still visible in the screenshot.</p>
               </div>
             </div>
           )}
@@ -481,7 +488,7 @@ function BacktestResult({ id }) {
             <button className="btn ghost small" onClick={replay}>Replay</button>
           </div>
           <p className="fine">Scroll or use the zoom buttons to zoom, drag to move around, double-click to reset.</p>
-          {isSignal && tab !== 'M5' && <p className="fine">The engine entry, stop and target are drawn on the M5 tab.</p>}
+          {isSignal && tab !== entryTf && <p className="fine">The engine entry, stop and target are drawn on the {entryTf} tab.</p>}
         </section>
 
         <aside className="side-col">
